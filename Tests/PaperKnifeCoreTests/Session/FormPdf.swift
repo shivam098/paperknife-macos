@@ -24,7 +24,9 @@ struct FormXObject {
 
 /// Hand-written PDFs (Latin-1) that draw text in form XObjects, as PDFs printed to a new PDF do:
 /// some programs put each whole page in one. Pages name the forms /Fm1, /Fm2 and so on, in the
-/// order given, and have the fonts /F1, Helvetica, and /F2, Courier.
+/// order given, and have the fonts /F1, Helvetica, and /F2, Helvetica-Bold. Fonts that aren't
+/// embedded are drawn with whatever font each system substitutes; Helvetica's substitutes are close
+/// enough everywhere for the conformance corpus, while Android draws Courier with taller letters.
 enum FormPdf {
     /// A page as PDFium writes one it puts in a form XObject: an empty text object, then the form.
     static let printedPage = "q BT 36 806.4 Td ET Q q 1 0 0 1 0 0 cm /Fm1 Do Q\n"
@@ -45,7 +47,7 @@ enum FormPdf {
             "<< /Type /Catalog /Pages 2 0 R >>",
             "",
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
-            "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>",
         ]
 
         func names(_ first: Int) -> String { (first..<forms.count).map { "/Fm\($0 + 1) \(firstForm + $0) 0 R" }.joined(separator: " ") }

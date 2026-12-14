@@ -35,7 +35,7 @@ final class FormTextTests: XCTestCase {
         FormXObject("BT /F1 12 Tf 36 300 Td (Hello World) Tj ET\n", "/Matrix [2 0 0 2 0 0]"),
     ]
 
-    /// A form whose /F1 is Courier, while the page's /F1 is Helvetica.
+    /// A form whose /F1 is Helvetica-Bold, while the page's /F1 is Helvetica.
     static let formWithItsOwnF1 = FormXObject("BT /F1 24 Tf 72 700 Td (Hello World) Tj ET\n", resources: "<< /Font << /F1 4 0 R >> >>")
 
     /// A form, moved down, that leaves two graphics states saved, with its scaling and its color:
@@ -146,7 +146,7 @@ final class FormTextTests: XCTestCase {
         let result = try session.replaceText(0, find(session, "Hello World").objectIndex, "Hello PaperKnife")
 
         XCTAssertEqual(result.status, .applied, result.message)
-        XCTAssertEqual(result.textRun?.fontName, "Courier")
+        XCTAssertEqual(result.textRun?.fontName, "Helvetica-Bold")
         XCTAssertEqual(try find(session, "Page text").fontName, "Helvetica")
     }
 

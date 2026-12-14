@@ -23,7 +23,7 @@ views) follows the Windows window.
 **Done and merged.** Everything is on `main`:
 
 - The engine passes all 144 cases of the shared conformance corpus (`conformance/`), copied from
-  paperknife-windows@99d239b: the engine of PaperKnife for Windows 0.5.1, and the editing of text
+  paperknife-windows@b2ad037: the engine of PaperKnife for Windows 0.5.1, and the editing of text
   inside form XObjects that came after it.
 - The app opens PDFs (File › Open, drag and drop, Finder's Open With), asks for the password of a
   protected one, selects text with a click, edits or deletes it, shows why an edit was refused,
