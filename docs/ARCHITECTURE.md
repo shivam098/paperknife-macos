@@ -35,6 +35,11 @@ without opening a window; CI runs it on Apple silicon and Intel.
   the edit then runs as usual, the two as one undo step. See
   [Text in form XObjects](https://github.com/shivam098/paperknife-windows/blob/main/docs/ARCHITECTURE.md#text-in-form-xobjects)
   in the Windows architecture.
+- **The selection across undo and redo** is kept by position (`DocumentSession.findTextRun`):
+  the run with the selected run's first object if it still covers most of the same area, or else
+  the run that covers most of it, or none. Object indexes don't identify text across the history:
+  moving a form's content onto the page numbers its objects anew, and deleting text moves the
+  objects after it along.
 - **Behavior is the Windows engine's.** Every case of the shared
   [conformance corpus](../conformance/README.md) must give the same observations here: runs and
   their bounds, blockers, decoded content, fonts, results and messages.

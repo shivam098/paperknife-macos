@@ -182,6 +182,24 @@ final class FormTextTests: XCTestCase {
         XCTAssertTrue(original === session.currentSnapshot)
     }
 
+    func testFindTextRun_AcrossUndoAndRedoOfAnEditInAForm_FindsTheEditedLine() throws {
+        let session = try DocumentSession.fromSnapshot(FormPdf.singlePage(FormPdf.printedPage, FormPdf.printedForm))
+        defer {
+            session.dispose()
+        }
+
+        let edited = try XCTUnwrap(session.replaceText(0, find(session, "This line must not move").objectIndex, "This line moved").textRun)
+
+        // Moving the form onto the page numbered its objects anew: the edited line's index now names another line.
+        XCTAssertTrue(try session.undo())
+        XCTAssertNotEqual(try session.getTextRun(0, edited.objectIndex)?.text, "This line must not move")
+        let original = try session.findTextRun(0, edited)
+        XCTAssertEqual(original?.text, "This line must not move")
+
+        XCTAssertTrue(try session.redo())
+        XCTAssertEqual(try session.findTextRun(0, XCTUnwrap(original))?.text, "This line moved")
+    }
+
     func testReplaceText_OnThePagesOwnText_LeavesItsFormXObjectsAlone() throws {
         let session = try DocumentSession.fromSnapshot(FormPdf.singlePage(Self.pageTextThenForm, FormPdf.printedForm))
         defer {
@@ -252,6 +270,7 @@ final class FormTextTests: XCTestCase {
                 try FormPdf.singlePage("/Fm1 Do BT /F1 12 Tf 72 100 Td (After the form) Tj ET\n", Self.formLeavingStatesSaved)
             }),
             ("forms-edit-pdfium-rewrite", { try FormPdf.singlePage(FormPdf.printedPage, FormXObject(RawPdf.baseContent)) }),
+            ("forms-edit-undo-redo-renumbers", { try FormPdf.singlePage(FormPdf.printedPage, FormPdf.printedForm) }),
             ("forms-page-text-leaves-forms-alone", { try FormPdf.singlePage(Self.pageTextThenForm, FormPdf.printedForm) }),
             ("forms-refused-transparency-group", {
                 try FormPdf.singlePage(FormPdf.printedPage, FormXObject(RawPdf.baseContent, "/Group << /S /Transparency >>"))

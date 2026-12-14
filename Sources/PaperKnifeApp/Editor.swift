@@ -122,8 +122,12 @@ final class Editor {
 
     func textRuns(_ page: Int) throws -> [TextRun] { try session.getTextRuns(page).map(Self.run) }
 
-    /// The text run, or nil when there is none or it can't be read.
-    func textRun(_ page: Int, objectIndex: Int) -> TextRun? { (try? session.getTextRun(page, objectIndex)).map(Self.run) }
+    /// The text run that stands where `previous`, a run of this page read before an undo or redo,
+    /// stood (the engine's findTextRun), or nil when there is none or it can't be read. Object
+    /// indexes can change across the history, so this keeps a selection by where the text stands.
+    func findTextRun(_ page: Int, previous: TextRun) -> TextRun? {
+        (try? session.findTextRun(page, Self.engineRun(previous))).map(Self.run)
+    }
 
     /// The text under the point, or nil when there is none or it can't be read.
     func hitTest(_ page: Int, width: Int, height: Int, x: Int, y: Int) -> TextRun? {
@@ -167,6 +171,14 @@ final class Editor {
             bounds: PageRect(left: run.bounds.left, bottom: run.bounds.bottom, right: run.bounds.right, top: run.bounds.top),
             fontName: run.fontName, isFontEmbedded: run.isFontEmbedded, isFontSubset: run.isFontSubset,
             fontSize: run.fontSize, isInvisible: run.isInvisible)
+    }
+
+    /// The engine's run for a run the app keeps: the same values, as `run` copies them all.
+    private static func engineRun(_ run: TextRun) -> PdfTextRun {
+        PdfTextRun(
+            run.pageIndex, run.objectIndex, run.objectCount, run.text,
+            PdfRect(run.bounds.left, run.bounds.bottom, run.bounds.right, run.bounds.top),
+            run.fontName, run.isFontEmbedded, run.isFontSubset, run.fontSize, run.isInvisible)
     }
 
     private static func outcome(_ result: EditResult) -> EditOutcome {

@@ -259,7 +259,7 @@ final class EditorModel: ObservableObject {
             return
         }
 
-        let selectedObject = selected?.objectIndex
+        let previous = selected
         setBusy(true, undo ? "Undoing…" : "Redoing…")
         _ = await read { undo ? editor.undo() : editor.redo() }
         await refreshState()
@@ -267,9 +267,11 @@ final class EditorModel: ObservableObject {
 
         pageIndex = min(pageIndex, state.pageCount - 1)
         let index = pageIndex
+
+        // Object indexes can change across the history, so keep the selection by where the text stands.
         var reselected: TextRun?
-        if let selectedObject {
-            reselected = await read { editor.textRun(index, objectIndex: selectedObject) }
+        if let previous {
+            reselected = await read { editor.findTextRun(index, previous: previous) }
         }
 
         select(reselected)

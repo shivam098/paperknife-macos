@@ -127,6 +127,37 @@ public final class DocumentSession {
         }
     }
 
+    /// The text run that stands where `previous`, a run of this page read before an undo or redo,
+    /// stood: the run with its first object if that still covers most of the same area, or else the
+    /// run that covers most of it. Use this rather than the object index to keep a selection across
+    /// the history: undoing an edit of text in a form XObject numbers the form's objects anew, and
+    /// undoing a deletion moves the objects after it along. Nil when no run covers at least half of
+    /// the smaller of the two areas, so a selection is dropped rather than moved to other text.
+    public func findTextRun(_ pageIndex: Int, _ previous: PdfTextRun) throws -> PdfTextRun? {
+        try PdfiumLibrary.withLock {
+            try throwIfDisposed()
+            if try !isValidPage(pageIndex) || previous.pageIndex != pageIndex {
+                return nil
+            }
+
+            let page = try document.getPage(pageIndex)
+            if let same = try page.tryGetTextRun(previous.objectIndex), Self.sharedArea(same.bounds, previous.bounds) >= 0.5 {
+                return same
+            }
+
+            var best: PdfTextRun?
+            var bestShare = 0.5
+            for run in try page.getTextRuns() {
+                let share = Self.sharedArea(run.bounds, previous.bounds)
+                if share > bestShare || (best == nil && share == bestShare) {
+                    (best, bestShare) = (run, share)
+                }
+            }
+
+            return best
+        }
+    }
+
     public func hitTestText(_ pageIndex: Int, _ pixelWidth: Int, _ pixelHeight: Int, _ x: Int, _ y: Int) throws -> PdfTextRun? {
         try PdfiumLibrary.withLock {
             try getPage(pageIndex).hitTestText(pixelWidth, pixelHeight, x, y)
@@ -1012,6 +1043,15 @@ public final class DocumentSession {
         let sameScale = Double(abs(k.a - m.a)) <= tolerance && Double(abs(k.b - m.b)) <= tolerance
         let sameSkew = Double(abs(k.c - m.c)) <= tolerance && Double(abs(k.d - m.d)) <= tolerance
         return kept.hasMatrix == piece.hasMatrix && samePosition && sameScale && sameSkew
+    }
+
+    /// The share of the smaller of two rectangles that they have in common, from 0 to 1.
+    private static func sharedArea(_ a: PdfRect, _ b: PdfRect) -> Double {
+        let common = PdfRect(
+            DotNetMath.maximum(a.left, b.left), DotNetMath.maximum(a.bottom, b.bottom), DotNetMath.minimum(a.right, b.right),
+            DotNetMath.minimum(a.top, b.top)).area
+        let smaller = DotNetMath.minimum(a.area, b.area)
+        return smaller > 0 ? DotNetMath.minimum(1, common / smaller) : a == b ? 1 : 0
     }
 
     /// Content that PDFium drops or can't reproduce when it rewrites a page's content stream

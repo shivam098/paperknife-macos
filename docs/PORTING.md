@@ -135,8 +135,9 @@ these rules everywhere.
   embedded, and the content of pages with such runs) are `PlatformDifferences`, the one place
   that relaxes the comparison; CI's log notes every value they let differ.
 - Unit tests port the Windows tests the corpus doesn't cover (file syntax, Type 1 fonts, PDF
-  tools, memory use, saving, text that isn't valid Unicode), and all of `FormTextTests` (text in
-  form XObjects), whose documents a test checks are the corpus's, byte for byte.
+  tools, memory use, saving, text that isn't valid Unicode, finding a run after undo), and all of
+  `FormTextTests` (text in form XObjects), whose documents a test checks are the corpus's, byte
+  for byte.
   `DotNetSupportTests` checks the helpers above against values computed with .NET. Inputs a
   Swift string can't hold aren't ported: of
   `TextEditTests.ReplaceText_WithTextThatIsNotValidUnicode_IsRejected`, only the U+FFFE rows
