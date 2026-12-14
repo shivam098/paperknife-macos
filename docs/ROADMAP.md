@@ -9,6 +9,13 @@
   undo and redo, Save As.
 - A universal app for Apple silicon and Intel, packed as a disk image and a ZIP by CI from a tag.
 
+## Done since 0.5.1
+
+- Edit text inside form XObjects (blocks of content a page draws as a whole, which some PDFs put
+  whole pages in): the block is moved onto the page first, checked to leave the page exactly as
+  it looked, as in PaperKnife for Windows. Still to do: blocks with transparency groups, layers
+  (optional content) or accessibility tags, and encrypted files.
+
 ## Next
 
 - Developer ID signing and notarization, so macOS opens the app without a warning, and the App

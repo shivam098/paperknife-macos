@@ -28,6 +28,18 @@ without opening a window; CI runs it on Apple silicon and Intel.
 - **Edits are transactions**, as on Windows: change a copy, save it, read it again, verify it
   (character support, text round trip, object counts, pixel comparison of the page with the
   edited text hidden), then keep it or throw it away. Undo and redo restore earlier snapshots.
+- **Text in form XObjects.** Some PDFs draw a whole page, or part of it, as one form XObject (a
+  block of content drawn as a whole). `TextLayout` reads the text in the forms a page draws too,
+  forms in forms included; to edit it, `FormUnwrap` first moves the form's content onto the page,
+  as an incremental update checked to leave the page looking and reading exactly the same, and
+  the edit then runs as usual, the two as one undo step. See
+  [Text in form XObjects](https://github.com/shivam098/paperknife-windows/blob/main/docs/ARCHITECTURE.md#text-in-form-xobjects)
+  in the Windows architecture.
+- **The selection across undo and redo** is kept by position (`DocumentSession.findTextRun`):
+  the run with the selected run's first object if it still covers most of the same area, or else
+  the run that covers most of it, or none. Object indexes don't identify text across the history:
+  moving a form's content onto the page numbers its objects anew, and deleting text moves the
+  objects after it along.
 - **Behavior is the Windows engine's.** Every case of the shared
   [conformance corpus](../conformance/README.md) must give the same observations here: runs and
   their bounds, blockers, decoded content, fonts, results and messages.

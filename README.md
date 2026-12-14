@@ -30,6 +30,11 @@ The same promises as every PaperKnife app ([product principles](https://github.c
   document.
 - **Hard PDFs too:** PDFs that draw every letter on its own, PDFs saved from browsers, and LaTeX
   PDFs, where it can even add letters the PDF's fonts didn't contain.
+- **Text inside blocks of content.** Some PDFs draw a whole page, or part of it, as one block
+  (a form XObject). PaperKnife selects and edits the text inside: it first moves the block onto
+  the page, after checking that the page still looks and reads exactly the same, and undo takes
+  both steps back at once. It can't yet do this in encrypted PDFs, or when the block uses
+  transparency, layers or accessibility tags.
 - **Pages:** rotate, delete and add pages from another PDF. Undo and redo, and Save As.
 
 It runs the engine of PaperKnife for Windows, ported line by line, and passes the same

@@ -22,8 +22,9 @@ views) follows the Windows window.
 
 **Done and merged.** Everything is on `main`:
 
-- The engine passes all 128 cases of the shared conformance corpus (`conformance/`), copied from
-  paperknife-windows@f03800a, the engine of PaperKnife for Windows 0.5.1.
+- The engine passes all 145 cases of the shared conformance corpus (`conformance/`), copied from
+  paperknife-windows@395b4f6: the engine of PaperKnife for Windows 0.5.1, and the editing of text
+  inside form XObjects that came after it.
 - The app opens PDFs (File › Open, drag and drop, Finder's Open With), asks for the password of a
   protected one, selects text with a click, edits or deletes it, shows why an edit was refused,
   rotates, deletes and adds pages, undoes and redoes, zooms, saves with Save As, and asks before
@@ -142,15 +143,15 @@ What to expect:
   environment variable or a permission.
 - `swift build` ends with `Build complete!`. One warning is known, in `EditorModel.swift` line
   225: "capture of 'closing' with non-Sendable type 'Editor?' in a '@Sendable' closure".
-- `swift test` runs 62 XCTest tests; none is skipped. Its output is long;
+- `swift test` runs 76 XCTest tests; none is skipped. Its output is long;
   `swift test 2>&1 | tail -n 15` shows the end. It ends with
-  `Executed 62 tests, with 0 failures (0 unexpected)`, then prints:
+  `Executed 76 tests, with 0 failures (0 unexpected)`, then prints:
   - `cases/tex-font-with-many-names.json: step 1 took … ms, within its limit of 3000 ms.`
   - `cases/content-delete-cjk-text.json: platform difference: …`, ending with
     `not compared, as the font “STSong-Light” isn't embedded`. This is expected: the corpus lets
     the bounds of text in a font that isn't embedded differ outside Windows
     ([conformance/README.md](../conformance/README.md)).
-  - `Conformance corpus: 128 of 128 cases give the stored observations.`
+  - `Conformance corpus: 145 of 145 cases give the stored observations.`
   - `Test run with 0 tests …` from Swift Testing, because all the tests use XCTest.
 - On CI the build takes about 30 seconds and the tests 2 to 3.5 minutes, on either macOS. The
   slowest are `BundledFontsTests` (about a minute) and the corpus (1 to 2 minutes).
@@ -307,7 +308,10 @@ screenshots of the window are in the `paperknife-mac-screenshot` artifact of eac
 7. **Delete, undo and redo.** Select "Hello World" and click **Delete Text**. Expect "Text
    deleted. Verified: nothing else on this page changed." Undo with ⌘Z, **Edit › Undo** and the
    toolbar; redo with ⇧⌘Z and the toolbar. Expect each step to show the right page. Once
-   everything is undone, the dot and "Unsaved changes" go away.
+   everything is undone, the dot and "Unsaved changes" go away. Then delete "Hello World" again,
+   select "This line must not move" and click Undo in the toolbar: expect "Hello World" back and
+   "This line must not move" still selected (the selection follows the text, not its object's
+   number).
 8. **Hard PDFs.**
    - `e38797bb5876.pdf`: click one letter of "Invoice 2024". Expect the whole line to be
      selected, not one letter (a bug the owner once hit on Windows). Change it to
