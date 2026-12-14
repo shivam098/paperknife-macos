@@ -208,8 +208,12 @@ final class EditorModel: ObservableObject {
         editor = opened
         pageIndex = 0
         signatureWarningAccepted = false
-        await refreshState()
+
+        // The selection and the list of text belong to the document open before: drop them before
+        // anything waits, so nothing can act on them in the newly opened one.
         select(nil)
+        forgetRuns()
+        await refreshState()
         await renderPage()
         let signed = state.signatureCount > 0
         showMessage(
@@ -275,6 +279,7 @@ final class EditorModel: ObservableObject {
         }
 
         setBusy(false)
+        forgetRuns()
         select(reselected)
         banner = nil
         await renderPage()
@@ -331,6 +336,7 @@ final class EditorModel: ObservableObject {
         setBusy(false)
         showResult(result)
         pageIndex = min(pageIndex, state.pageCount - 1)
+        forgetRuns()
         await renderPage()
     }
 
@@ -367,6 +373,7 @@ final class EditorModel: ObservableObject {
         setBusy(false)
         showResult(result)
         if result.status == .applied {
+            forgetRuns()
             select(result.textRun)
             await renderPage()
         }
@@ -400,6 +407,14 @@ final class EditorModel: ObservableObject {
         }
 
         select(runs[index])
+    }
+
+    /// Empties the list of the page's text when the document changes, until the page is drawn
+    /// again. The list's runs were read before the change, and their object indexes may name other
+    /// text now (text in a form XObject is numbered anew once an edit moves it onto the page), so
+    /// picking one could edit a line the user didn't choose.
+    private func forgetRuns() {
+        runs = []
     }
 
     /// Selects the text under a point of the page image, in points from its top-left corner.
