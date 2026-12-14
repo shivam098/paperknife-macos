@@ -171,7 +171,8 @@ public final class DocumentSession {
     ///
     /// When PaperKnife can read the page's content with certainty, only the text-showing
     /// operations involved change, in the content stream itself (see `ContentTextEdit`); otherwise
-    /// PDFium regenerates the page.
+    /// PDFium regenerates the page. Text in a form XObject is first moved onto the page, with the
+    /// rest of the form's content (see `FormUnwrap`).
     /// - Parameter objectIndex: Any page object of the run, normally `PdfTextRun.objectIndex`.
     @discardableResult
     public func replaceText(_ pageIndex: Int, _ objectIndex: Int, _ newText: String) throws -> EditResult {
@@ -203,6 +204,14 @@ public final class DocumentSession {
             return EditResult.rejected(.editingRestricted, "The author of this PDF restricted editing.")
         }
 
+        return try layout.pieces[0].isTopLevel
+            ? replaceRun(pageIndex, page, pagePieces, layout, text)
+            : replaceTextInForm(pageIndex, layout.pieces[0].path, layout.pieces.map { $0.path }, text)
+    }
+
+    /// Replaces the text of a run the page draws itself (see `replaceText`).
+    private func replaceRun(_ pageIndex: Int, _ page: PdfPage, _ pagePieces: [TextPiece], _ layout: TextRunLayout, _ text: String) throws -> EditResult {
+        let deletes = text.length == 0
         let edit = try deletes
             ? TextRunEdit.deleteAll(layout.pieces.count)
             : TextRunEdit.plan(layout.pieces.map { $0.text }, layout.separators, text)
@@ -218,7 +227,8 @@ public final class DocumentSession {
         if let content = try getContentPage(pageIndex) {
             let prepared: ContentEditResult
             do {
-                prepared = try ContentTextEdit.prepare(content, pagePieces, layout, edit)
+                // The content stream draws the page's own text objects; text inside form XObjects is drawn elsewhere.
+                prepared = try ContentTextEdit.prepare(content, pagePieces.filter { $0.isTopLevel }, layout, edit)
             } catch let error where Self.isReadFailure(error) {
                 prepared = ContentEditResult(.notApplicable, Self.message(of: error))
             }
@@ -269,6 +279,187 @@ public final class DocumentSession {
         }
 
         return EditResult.applied(message, warnings, edited, details)
+    }
+
+    /// Replaces the text of a run inside a form XObject. The forms on the way down to it are moved
+    /// onto the page first, one at a time (see `FormUnwrap`), each checked to leave the page looking
+    /// and reading exactly the same; the run is then edited as the page's own text. It is one step
+    /// in the history: undo goes back to the document as it was, and a refused edit leaves it as it
+    /// was.
+    /// - Parameters:
+    ///   - path: The path of the run's first object (see `TextPiece.path`).
+    ///   - runPaths: The paths of all the run's objects.
+    private func replaceTextInForm(_ pageIndex: Int, _ path: [Int], _ runPaths: [[Int]], _ text: String) throws -> EditResult {
+        let original = current
+        let version = self.version
+        var staged = false
+
+        func unwrapAndEdit() throws -> EditResult {
+            var currentPath = path
+            var currentRunPaths = runPaths
+            while currentPath.count > 1 {
+                let formIndex = currentPath[0]
+                var objectCount = 0
+                if let problem = try unwrapForm(pageIndex, formIndex, &objectCount) {
+                    return EditResult.rejected(.pageNotEditable, problem)
+                }
+
+                staged = true
+                currentPath = try Self.movedPath(currentPath, formIndex, objectCount)
+                currentRunPaths = try currentRunPaths.map { try Self.movedPath($0, formIndex, objectCount) }
+            }
+
+            // The run must now be the page's own text, made of the same objects as before.
+            let page = try document.getPage(pageIndex)
+            let (pagePieces, runs) = try page.getTextLayout()
+            guard let layout = runs.first(where: { $0.contains(currentPath[0]) }), layout.pieces.count == currentRunPaths.count,
+                zip(layout.pieces, currentRunPaths).allSatisfy({ $0.0.path == $0.1 }) else {
+                return EditResult.rejected(.pageNotEditable, FormUnwrap.changedMessage)
+            }
+
+            let runResult = try replaceRun(pageIndex, page, pagePieces, layout, text)
+            if runResult.status != .applied {
+                return runResult
+            }
+
+            // The edit committed on top of the page with its forms moved onto it; undo goes back to the original.
+            undoHistory[undoHistory.count - 1] = original
+            staged = false
+            return EditResult.applied(runResult.message, runResult.warnings, runResult.textRun, [FormUnwrap.movedDetail] + runResult.details)
+        }
+
+        // C#'s finally: whatever happens, the document is left as it was unless the edit was applied.
+        let result: EditResult
+        do {
+            result = try unwrapAndEdit()
+        } catch {
+            if staged {
+                try restore(original, version)
+            }
+
+            throw error
+        }
+
+        if staged {
+            try restore(original, version)
+        }
+
+        return result
+    }
+
+    /// Puts back the document as it was before forms were moved onto a page for an edit that didn't apply.
+    private func restore(_ original: PdfSnapshot, _ version: Int) throws {
+        let loaded = try PdfDocument.load(original, password)
+        replace(original, loaded)
+        self.version = version
+    }
+
+    /// Moves the content of the form XObject at `formIndex` onto the page, without recording it in
+    /// the history, once it is verified. Returns why it can't, or nil.
+    /// - Parameter objectCount: How many objects the form contained.
+    private func unwrapForm(_ pageIndex: Int, _ formIndex: Int, _ objectCount: inout Int) throws -> String? {
+        let page = try document.getPage(pageIndex)
+        objectCount = try page.countFormObjects(formIndex)
+        let types = try page.getObjectTypes()
+        let unwrapped: FormUnwrapResult
+        do {
+            guard let file = try PdfFile.tryOpen(current.memory) else {
+                return FormUnwrap.unreadableMessage
+            }
+
+            if file.isEncrypted {
+                return FormUnwrap.encryptedMessage
+            }
+
+            guard objectCount >= 0, let pages = try file.getPages(), try pages.count == document.pageCount else {
+                return FormUnwrap.unreadableMessage
+            }
+
+            // C#'s list indexer throws outside the list.
+            guard pageIndex >= 0 && pageIndex < pages.count else {
+                throw DotNetThrows.listIndexOutOfRange()
+            }
+
+            unwrapped = try FormUnwrap.unwrap(file, pages[pageIndex], types, formIndex)
+        } catch let error where Self.isReadFailure(error) {
+            return FormUnwrap.unreadableMessage
+        }
+
+        guard let bytes = unwrapped.candidate else {
+            return unwrapped.problem
+        }
+
+        let candidate = try PdfSnapshot.fromBytes(bytes)
+        let (width, height) = try EditVerifier.checkSize(page.width, page.height)
+        let before = try page.render(width, height)
+        let (piecesBefore, _) = try page.getTextLayout()
+        var verified: PdfDocument? = try PdfDocument.load(candidate, password)
+        defer {
+            verified?.dispose()
+        }
+
+        if try !Self.looksAndReadsTheSame(verified!, document.pageCount, pageIndex, formIndex, objectCount, types.count, piecesBefore, before) {
+            return FormUnwrap.changedMessage
+        }
+
+        replace(candidate, verified!)
+        verified = nil
+        return nil
+    }
+
+    /// Whether a page with a form XObject moved onto it draws the same pixels, and has every text
+    /// object it had, with the same text and placement: the form's objects in its place, and the
+    /// objects after it further along by the number of objects the form had, less one.
+    private static func looksAndReadsTheSame(
+        _ verified: PdfDocument, _ pageCount: Int, _ pageIndex: Int, _ formIndex: Int, _ objectCount: Int, _ countBefore: Int,
+        _ piecesBefore: [TextPiece], _ before: RenderedBitmap
+    ) throws -> Bool {
+        if try verified.pageCount != pageCount {
+            return false
+        }
+
+        let page = try verified.getPage(pageIndex)
+        let (piecesAfter, _) = try page.getTextLayout()
+        if try page.getObjectTypes().count != countBefore - 1 + objectCount || piecesAfter.count != piecesBefore.count {
+            return false
+        }
+
+        var byPath: [String: TextPiece] = [:]
+        for piece in piecesAfter {
+            byPath[pathKey(piece.path)] = piece
+        }
+
+        for piece in piecesBefore {
+            let key = try pathKey(movedPath(piece.path, formIndex, objectCount))
+            guard let moved = byPath[key], moved.hasCharacters == piece.hasCharacters, TextEquivalence.areEquivalent(moved.text, piece.text),
+                moved.fontName.ordinalEquals(piece.fontName), moved.renderMode == piece.renderMode, sameMatrix(moved, piece) else {
+                return false
+            }
+        }
+
+        return try EditVerifier.countChangedPixels(before, page.render(before.width, before.height)) == 0
+    }
+
+    /// C#'s `string.Join('/', path)`.
+    private static func pathKey(_ path: [Int]) -> String { path.map { String($0) }.joined(separator: "/") }
+
+    /// Where an object is after the content of the form XObject at `formIndex`, which held
+    /// `objectCount` objects, is moved onto the page in its place.
+    private static func movedPath(_ path: [Int], _ formIndex: Int, _ objectCount: Int) throws -> [Int] {
+        if path[0] < formIndex {
+            return path
+        }
+
+        if path[0] > formIndex {
+            return [path[0] + objectCount - 1] + path[1...]
+        }
+
+        // C# reads path[1], which throws for a path that ends at the form.
+        guard path.count > 1 else {
+            throw DotNetThrows.indexOutOfRange()
+        }
+
+        return [formIndex + path[1]] + path[2...]
     }
 
     /// Makes an edit by having PDFium regenerate the page's content, for pages PaperKnife can't
@@ -794,16 +985,7 @@ public final class DocumentSession {
     /// Whether a text object is placed and spaced as it was: the same matrix, and the same bounds,
     /// which also change with letter and word spacing, as PDFium's page rewrite may drop them.
     private static func sameGeometry(_ kept: TextPiece, _ piece: TextPiece) -> Bool {
-        let m = piece.matrix
-        let k = kept.matrix
-        let scale = DotNetMath.maximum(DotNetMath.maximum(abs(m.a), abs(m.b)), DotNetMath.maximum(abs(m.c), abs(m.d)))
-        let tolerance = (Double(scale) * 1e-4) + 1e-6
-
-        // The differences in single precision, as C# subtracts floats.
-        let samePosition = Double(abs(k.e - m.e)) <= 0.01 && Double(abs(k.f - m.f)) <= 0.01
-        let sameScale = Double(abs(k.a - m.a)) <= tolerance && Double(abs(k.b - m.b)) <= tolerance
-        let sameSkew = Double(abs(k.c - m.c)) <= tolerance && Double(abs(k.d - m.d)) <= tolerance
-        if kept.hasMatrix != piece.hasMatrix || !samePosition || !sameScale || !sameSkew {
+        if !sameMatrix(kept, piece) {
             return false
         }
 
@@ -816,6 +998,20 @@ public final class DocumentSession {
         default:
             return false
         }
+    }
+
+    /// Whether a text object has the same matrix: the same origin, size and orientation.
+    private static func sameMatrix(_ kept: TextPiece, _ piece: TextPiece) -> Bool {
+        let m = piece.matrix
+        let k = kept.matrix
+        let scale = DotNetMath.maximum(DotNetMath.maximum(abs(m.a), abs(m.b)), DotNetMath.maximum(abs(m.c), abs(m.d)))
+        let tolerance = (Double(scale) * 1e-4) + 1e-6
+
+        // The differences in single precision, as C# subtracts floats.
+        let samePosition = Double(abs(k.e - m.e)) <= 0.01 && Double(abs(k.f - m.f)) <= 0.01
+        let sameScale = Double(abs(k.a - m.a)) <= tolerance && Double(abs(k.b - m.b)) <= tolerance
+        let sameSkew = Double(abs(k.c - m.c)) <= tolerance && Double(abs(k.d - m.d)) <= tolerance
+        return kept.hasMatrix == piece.hasMatrix && samePosition && sameScale && sameSkew
     }
 
     /// Content that PDFium drops or can't reproduce when it rewrites a page's content stream

@@ -7,16 +7,35 @@ enum TextGap {
     case lineBreak
 }
 
-/// One top-level text object, as `TextLayout` sees it.
+/// One text object, as `TextLayout` sees it: one the page draws itself, or one inside a form
+/// XObject the page draws. The page's own objects keep their index among the page's objects;
+/// objects inside form XObjects are numbered after them, in the order PDFium reads them.
 final class TextPiece {
-    init(_ objectIndex: Int, _ handle: FPDF_PAGEOBJECT) {
+    init(_ objectIndex: Int, _ handle: FPDF_PAGEOBJECT, _ path: [Int]? = nil, _ container: FPDF_PAGEOBJECT? = nil, _ toPage: FsMatrix? = nil) {
         self.objectIndex = objectIndex
         self.handle = handle
+        self.path = path ?? [objectIndex]
+        self.container = container
+        self.toPage = toPage
     }
 
     let objectIndex: Int
 
     let handle: FPDF_PAGEOBJECT
+
+    /// Where the object is: its index among the page's objects, then, for an object inside a form
+    /// XObject, its index among each form's objects on the way down.
+    let path: [Int]
+
+    /// Whether the page draws the object itself, rather than inside a form XObject.
+    var isTopLevel: Bool { path.count == 1 }
+
+    /// The form XObject the object is in, or nil for the page's own objects. Only objects in the same one join a run.
+    let container: FPDF_PAGEOBJECT?
+
+    /// For an object inside a form XObject, maps its position as PDFium reports it to page space:
+    /// PDFium leaves out the transformations the forms are drawn with.
+    let toPage: FsMatrix?
 
     /// The object's own characters in reading order, plus the spaces PDFium found between them
     /// (for example for a large kerning adjustment), but not the gap after the last one.
@@ -118,12 +137,13 @@ final class TextRunLayout {
     }
 }
 
-/// Groups a page's top-level text objects into the runs PaperKnife edits. Many PDFs draw a line
-/// with one text object, but some draw every character as its own object (for example PDFs made
-/// from web pages with wkhtmltopdf), or every word. Consecutive objects join a run when they
-/// follow each other in reading order on the same baseline, close together, and look the same:
-/// same font, size, orientation, colors, render mode, clipping and marked content. Use only while
-/// holding `PdfiumLibrary`'s lock; the result is valid until the page changes.
+/// Groups the text objects of a page into the runs PaperKnife edits: the page's own, and those
+/// inside the form XObjects it draws. Many PDFs draw a line with one text object, but some draw
+/// every character as its own object (for example PDFs made from web pages with wkhtmltopdf), or
+/// every word. Consecutive objects join a run when they follow each other in reading order on the
+/// same baseline, close together, in the same form XObject (or both on the page), and look the
+/// same: same font, size, orientation, colors, render mode, clipping and marked content. Use only
+/// while holding `PdfiumLibrary`'s lock; the result is valid until the page changes.
 enum TextLayout {
     // Limits for joining two objects, in ems of the font size. Gaps between table cells are
     // usually wider than maxGap; gaps between words are narrower.
@@ -142,6 +162,17 @@ enum TextLayout {
                 let piece = TextPiece(i, obj)
                 pieces.append(piece)
                 byHandle[obj] = piece
+            }
+
+            i += 1
+        }
+
+        // Objects inside form XObjects are numbered after the page's own, so those keep their indexes.
+        var nextIndex = count
+        i = 0
+        while i < count {
+            if let obj = FPDFPage_GetObject(page, Int32(i)), FPDFPageObj_GetType(obj) == FPDF_PAGEOBJ_FORM {
+                addFormPieces(obj, [i], getMatrix(obj), &pieces, &byHandle, &nextIndex)
             }
 
             i += 1
@@ -177,7 +208,8 @@ enum TextLayout {
 
                 // Spaces drawn as objects of their own sit between the words they separate.
                 var end = next
-                while end < pieces.count && isSpacer(pieces[end]) && pieces[end].objectIndex == pieces[end - 1].objectIndex + 1 {
+                while end < pieces.count && isSpacer(pieces[end]) && pieces[end].objectIndex == pieces[end - 1].objectIndex + 1
+                    && pieces[end].container == pieces[end - 1].container {
                     end += 1
                 }
 
@@ -221,6 +253,78 @@ enum TextLayout {
         return total
     }
 
+    /// `first` followed by `then`, as PDF composes transformations.
+    static func multiply(_ first: FsMatrix, _ then: FsMatrix) -> FsMatrix {
+        // Computed in double precision and rounded to single, as C# does.
+        let a = (Double(first.a) * Double(then.a)) + (Double(first.b) * Double(then.c))
+        let b = (Double(first.a) * Double(then.b)) + (Double(first.b) * Double(then.d))
+        let c = (Double(first.c) * Double(then.a)) + (Double(first.d) * Double(then.c))
+        let d = (Double(first.c) * Double(then.b)) + (Double(first.d) * Double(then.d))
+        let e = (Double(first.e) * Double(then.a)) + (Double(first.f) * Double(then.c)) + Double(then.e)
+        let f = (Double(first.e) * Double(then.b)) + (Double(first.f) * Double(then.d)) + Double(then.f)
+        return FsMatrix(a: Float(a), b: Float(b), c: Float(c), d: Float(d), e: Float(e), f: Float(f))
+    }
+
+    /// Adds the text objects inside a form XObject, and inside the forms it draws, numbering every
+    /// object in it from `next` in the order PDFium reads them.
+    /// - Parameters:
+    ///   - path: The form's own path: its index among the page's objects, then among each form's on the way down.
+    ///   - toPage: Maps positions PDFium reports for the form's objects to page space.
+    private static func addFormPieces(
+        _ form: FPDF_PAGEOBJECT, _ path: [Int], _ toPage: FsMatrix, _ pieces: inout [TextPiece],
+        _ byHandle: inout [FPDF_PAGEOBJECT: TextPiece], _ next: inout Int
+    ) {
+        let count = FPDFFormObj_CountObjects(form)
+        var i: Int32 = 0
+        while i < count {
+            defer { i += 1 }
+            let index = next
+            next += 1
+
+            // The index is a C unsigned long: 64 bits on macOS.
+            guard let obj = FPDFFormObj_GetObject(form, UInt(i)) else {
+                continue
+            }
+
+            let objectPath = path + [Int(i)]
+            switch FPDFPageObj_GetType(obj) {
+            case FPDF_PAGEOBJ_TEXT:
+                let piece = TextPiece(index, obj, objectPath, form, toPage)
+                pieces.append(piece)
+                byHandle[obj] = piece
+            case FPDF_PAGEOBJ_FORM:
+                // A form drawn inside a form: its objects are reported in the space it is drawn in.
+                addFormPieces(obj, objectPath, multiply(getMatrix(obj), toPage), &pieces, &byHandle, &next)
+            default:
+                break
+            }
+        }
+    }
+
+    /// The transformation PDFium reports for an object; for a form XObject, the one it is drawn with.
+    private static func getMatrix(_ obj: FPDF_PAGEOBJECT) -> FsMatrix {
+        var matrix = FsMatrix()
+        return FPDFPageObj_GetMatrix(obj, &matrix) != 0 ? matrix : FsMatrix(a: 1, b: 0, c: 0, d: 1, e: 0, f: 0)
+    }
+
+    /// The page-space box around a rectangle that `m` maps to page space.
+    private static func transform(_ rect: PdfRect, _ m: FsMatrix) -> PdfRect {
+        var minX = Double.greatestFiniteMagnitude
+        var minY = Double.greatestFiniteMagnitude
+        var maxX = -Double.greatestFiniteMagnitude
+        var maxY = -Double.greatestFiniteMagnitude
+        let corners: [(x: Float, y: Float)] = [(rect.left, rect.bottom), (rect.left, rect.top), (rect.right, rect.bottom), (rect.right, rect.top)]
+        for (x, y) in corners {
+            let pageX = (Double(m.a) * Double(x)) + (Double(m.c) * Double(y)) + Double(m.e)
+            let pageY = (Double(m.b) * Double(x)) + (Double(m.d) * Double(y)) + Double(m.f)
+            (minX, minY, maxX, maxY) = (
+                DotNetMath.minimum(minX, pageX), DotNetMath.minimum(minY, pageY), DotNetMath.maximum(maxX, pageX), DotNetMath.maximum(maxY, pageY)
+            )
+        }
+
+        return PdfRect(Float(minX), Float(minY), Float(maxX), Float(maxY))
+    }
+
     private static func readCharacters(_ textPage: FPDF_TEXTPAGE, _ pieces: [FPDF_PAGEOBJECT: TextPiece]) {
         // The characters of each piece, in the order the pieces are first met, as C#'s Dictionary enumerates them.
         var texts: [ObjectIdentifier: [UInt16]] = [:]
@@ -238,7 +342,7 @@ enum TextLayout {
             }
 
             guard let handle = FPDFText_GetTextObject(textPage, Int32(i)), let piece = pieces[handle] else {
-                // Text inside a form XObject isn't editable; it separates the text around it.
+                // A character of no text object PaperKnife knows separates the text around it.
                 previous = nil
                 gap = TextGap.none
                 continue
@@ -310,7 +414,13 @@ enum TextLayout {
         let handle = piece.handle
         var matrix = FsMatrix()
         piece.hasMatrix = FPDFPageObj_GetMatrix(handle, &matrix) != 0
-        piece.matrix = piece.hasMatrix ? matrix : FsMatrix()
+        if !piece.hasMatrix {
+            piece.matrix = FsMatrix()
+        } else if let toPage = piece.toPage {
+            piece.matrix = multiply(matrix, toPage)
+        } else {
+            piece.matrix = matrix
+        }
 
         var size: Float = 0
         FPDFTextObj_GetFontSize(handle, &size)
@@ -325,7 +435,8 @@ enum TextLayout {
         var right: Float = 0
         var top: Float = 0
         if FPDFPageObj_GetBounds(handle, &left, &bottom, &right, &top) != 0 {
-            piece.bounds = PdfRect(left, bottom, right, top)
+            let bounds = PdfRect(left, bottom, right, top)
+            piece.bounds = piece.toPage.map { transform(bounds, $0) } ?? bounds
         }
 
         if piece.hasCharacters && piece.font != nil {
@@ -398,7 +509,7 @@ enum TextLayout {
 
     private static func tryJoin(_ previous: TextPiece, _ next: TextPiece, _ separator: inout String) -> Bool {
         separator = ""
-        if next.objectIndex != previous.objectIndex + 1 || !canJoin(previous, next) {
+        if next.objectIndex != previous.objectIndex + 1 || next.container != previous.container || !canJoin(previous, next) {
             return false
         }
 
@@ -435,7 +546,7 @@ enum TextLayout {
     /// space becomes a space in the run's text.
     private static func tryJoinAcrossSpacers(_ previous: TextPiece, _ pieces: [TextPiece], _ first: Int, _ end: Int) -> Bool {
         let next = pieces[end]
-        if next.objectIndex != pieces[end - 1].objectIndex + 1 || !canJoin(previous, next) {
+        if next.objectIndex != pieces[end - 1].objectIndex + 1 || next.container != previous.container || !canJoin(previous, next) {
             return false
         }
 

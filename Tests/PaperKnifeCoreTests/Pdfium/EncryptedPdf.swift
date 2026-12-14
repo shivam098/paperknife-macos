@@ -10,7 +10,8 @@ enum EncryptedPdf {
 
     private static let fileId = bytes(hex: "5061706572B46E69666554657374AA01")
 
-    static func singlePage(_ content: String, _ permissions: Int32, _ revision: Int) throws -> PdfSnapshot {
+    /// - Parameter form: The content of a form XObject the page can draw as /Fm1, if any.
+    static func singlePage(_ content: String, _ permissions: Int32, _ revision: Int, form: String? = nil) throws -> PdfSnapshot {
         let keyLength = revision >= 3 ? 16 : 5
         let owner = ownerValue("owner", revision, keyLength)
         let key = fileKey(owner, permissions, revision, keyLength)
@@ -31,25 +32,36 @@ enum EncryptedPdf {
             write("\(number) 0 obj\n\(body)\nendobj\n")
         }
 
+        func writeStream(_ number: Int, _ dict: String, _ data: [UInt8]) {
+            offsets.append(pdf.count)
+            write("\(number) 0 obj\n<< \(dict)/Length \(data.count) >>\nstream\n")
+            pdf.append(contentsOf: data)
+            write("\nendstream\nendobj\n")
+        }
+
         write("%PDF-1.7\n%\u{E2}\u{E3}\u{CF}\u{D3}\n")
         writeObject(1, "<< /Type /Catalog /Pages 2 0 R >>")
         writeObject(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
-        writeObject(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>")
-        offsets.append(pdf.count)
-        write("4 0 obj\n<< /Length \(stream.count) >>\nstream\n")
-        pdf.append(contentsOf: stream)
-        write("\nendstream\nendobj\n")
+        let forms = form == nil ? "" : " /XObject << /Fm1 7 0 R >>"
+        writeObject(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >>\(forms) >> >>")
+        writeStream(4, "", stream)
         writeObject(5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
         writeObject(6, encrypt)
+        if let form {
+            writeStream(
+                7,
+                "/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> ",
+                rc4(objectKey(key, 7), Latin1.bytes(form)))
+        }
 
         let xref = pdf.count
-        write("xref\n0 7\n0000000000 65535 f \n")
+        write("xref\n0 \(offsets.count + 1)\n0000000000 65535 f \n")
         for offset in offsets {
             write("\(PdfiumFixtures.d10(offset)) 00000 n \n")
         }
 
         let id = hex(fileId)
-        write("trailer\n<< /Size 7 /Root 1 0 R /Encrypt 6 0 R /ID [<\(id)> <\(id)>] >>\nstartxref\n\(xref)\n%%EOF\n")
+        write("trailer\n<< /Size \(offsets.count + 1) /Root 1 0 R /Encrypt 6 0 R /ID [<\(id)> <\(id)>] >>\nstartxref\n\(xref)\n%%EOF\n")
         return try PdfSnapshot.fromBytes(pdf)
     }
 

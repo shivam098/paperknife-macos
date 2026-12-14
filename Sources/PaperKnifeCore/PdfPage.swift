@@ -109,7 +109,8 @@ public final class PdfPage {
         }
     }
 
-    /// All top-level text runs, in drawing order. Text nested in form XObjects is not included.
+    /// All text runs: those the page draws itself, in drawing order, then those inside the form
+    /// XObjects it draws, in the order PDFium reads them.
     public func getTextRuns() throws -> [PdfTextRun] {
         try PdfiumLibrary.withLock {
             TextLayout.build(try handle, index).runs.map { $0.run }
@@ -201,8 +202,40 @@ public final class PdfPage {
         return FPDFPageObj_GetType(obj) == FPDF_PAGEOBJ_TEXT ? obj : nil
     }
 
-    /// The page's top-level text objects and the runs they form, valid until the page changes.
+    /// The page's text objects, including those inside form XObjects, and the runs they form, valid until the page changes.
     func getTextLayout() throws -> (pieces: [TextPiece], runs: [TextRunLayout]) { TextLayout.build(try handle, index) }
+
+    /// The types (`FPDF_PAGEOBJ_*`) of the objects the page draws itself, in drawing order.
+    func getObjectTypes() throws -> [Int32] {
+        let handle = try self.handle
+        let count = Int(FPDFPage_CountObjects(handle))
+
+        // C#'s new int[count], which throws for a negative count.
+        if count < 0 {
+            throw DotNetThrows.overflow()
+        }
+
+        var types = [Int32](repeating: 0, count: count)
+        for i in 0..<count {
+            types[i] = FPDFPageObj_GetType(FPDFPage_GetObject(handle, Int32(i)))
+        }
+
+        return types
+    }
+
+    /// How many objects the form XObject at `objectIndex` contains, or -1 when that isn't a form XObject.
+    func countFormObjects(_ objectIndex: Int) throws -> Int {
+        let handle = try self.handle
+        if objectIndex < 0 || objectIndex >= Int(FPDFPage_CountObjects(handle)) {
+            return -1
+        }
+
+        guard let obj = FPDFPage_GetObject(handle, Int32(objectIndex)), FPDFPageObj_GetType(obj) == FPDF_PAGEOBJ_FORM else {
+            return -1
+        }
+
+        return Int(FPDFFormObj_CountObjects(obj))
+    }
 
     /// The run that contains the page object at `objectIndex`, with the objects it is made of.
     func getRunLayout(_ objectIndex: Int) throws -> TextRunLayout? {
