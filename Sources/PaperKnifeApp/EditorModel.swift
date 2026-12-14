@@ -263,17 +263,18 @@ final class EditorModel: ObservableObject {
         setBusy(true, undo ? "Undoing…" : "Redoing…")
         _ = await read { undo ? editor.undo() : editor.redo() }
         await refreshState()
-        setBusy(false)
 
         pageIndex = min(pageIndex, state.pageCount - 1)
         let index = pageIndex
 
-        // Object indexes can change across the history, so keep the selection by where the text stands.
+        // Object indexes can change across the history, so keep the selection by where the text
+        // stands. Editing stays off until it's found: until then the selection's index may name other text.
         var reselected: TextRun?
         if let previous {
             reselected = await read { editor.findTextRun(index, previous: previous) }
         }
 
+        setBusy(false)
         select(reselected)
         banner = nil
         await renderPage()
